@@ -283,9 +283,10 @@
 <script>
 (()=>{
 "use strict";
-const VERSION='2.2.0';   // 表示用
+const VERSION='2.3.0';   // 表示用
 const SCHEMA=3;          // データ構造の版。移行判定に使う
 const CHANGES=[
+  ['2.3.0','作品を足すときの状態を選べるように（はじめは「見た」）。玲の画面から、その作品のページを直接開けるように。朝9時前の記録が前の日付になる不具合を修正。'],
   ['2.2.0','総評を書いたあとは読みやすい形で表示。「書き直す」で編集に戻れるように。'],
   ['2.1.1','詳細画面のボタンが反応しなくなっていた不具合を修正（総評の保存、あらすじの展開、分類・評価の変更、記録、削除）。'],
   ['2.1.0','タイトル・サークル・年・あらすじをあとから直せるように。'],
@@ -315,14 +316,14 @@ const STAT={
   paused:'一時中断', dropped:'見るのをやめた'
 };
 const RATE=['','合わなかった','いまひとつ','良かった','とても良い','忘れたくない'];
-let works=[], settings={tmdbKey:'',safe:false,lastExport:0,backupHiddenUntil:0,lastImport:null}, filter={cat:'all',stat:'all',q:''};
+let works=[], settings={tmdbKey:'',safe:false,lastExport:0,backupHiddenUntil:0,lastImport:null,addStatus:'done'}, filter={cat:'all',stat:'all',q:''};
 const imgCache=new Map();
 const $=s=>document.querySelector(s), el=(t,c)=>{const e=document.createElement(t);if(c)e.className=c;return e;};
 // 要素が無いときは黙って何もしない。1か所の欠落で画面全体が止まらないように。
 const on=(sel,fn)=>{const n=typeof sel==='string'?$(sel):sel; if(n) n.onclick=fn; return n;};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const today=()=>new Date().toISOString().slice(0,10);
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
 
 let toastT;
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');
@@ -489,17 +490,32 @@ function openSheet(title,html){
 let sheetCleanup=null;
 function closeSheet(){
   if(sheetCleanup){ try{sheetCleanup();}catch(e){} sheetCleanup=null; }
+  fromRei=null;
   $('#sheet').classList.remove('open');$('#scrim').classList.remove('open');}
 $('#closeSheet').onclick=closeSheet; $('#scrim').onclick=closeSheet;
 
 /* ---------- add ---------- */
+// 玲の画面から来たときの情報。seen は見た日
+let fromRei=null;
+const addStatus=()=>['done','watching','want'].includes(settings.addStatus)?settings.addStatus:'done';
+const seenLog=()=>fromRei?.seen?[{id:uid(),date:fromRei.seen,ep:'',epKey:'',body:'見た'}]:[];
+const mdJa=s=>+s.slice(5,7)+'月'+ +s.slice(8,10)+'日';
 function openAdd(){
   openSheet('作品を収める',`
     <div class="seg" id="srcSeg">
       <button data-s="tmdb" aria-pressed="true">映画・ドラマ</button>
       <button data-s="anilist">アニメ</button>
       <button data-s="manual">手で入れる</button></div>
+    <label class="f">どの状態で足すか</label>
+    <div class="seg" id="addSt">
+      <button data-s="done">見た</button>
+      <button data-s="watching">見ている途中</button>
+      <button data-s="want">これから見る</button></div>
     <div id="addArea"></div>`);
+  const paintSt=()=>[...$('#addSt').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.s===addStatus()));
+  paintSt();
+  $('#addSt').onclick=async e=>{const b=e.target.closest('button');if(!b)return;
+    settings.addStatus=b.dataset.s; paintSt(); await saveSettings();};
   $('#srcSeg').onclick=e=>{const b=e.target.closest('button');if(!b)return;
     [...$('#srcSeg').children].forEach(x=>x.setAttribute('aria-pressed',x===b)); addArea(b.dataset.s);};
   addArea('tmdb');
@@ -584,10 +600,12 @@ async function anilistSearch(q){
     source:'anilist:'+m.id}));
 }
 async function addFromApi(it){
-  works.unshift({id:uid(),cat:it.cat,title:it.title,year:it.year,cover:it.cover,synopsis:it.synopsis,
-    source:it.source,status:'want',rating:0,review:'',adult:false,maker:'',logs:[],episodes:[],
+  const id=uid(), rei=!!fromRei, st=fromRei?.seen?'done':addStatus();
+  works.unshift({id,cat:it.cat,title:it.title,year:it.year,cover:it.cover,synopsis:it.synopsis,
+    source:it.source,status:st,rating:0,review:'',adult:false,maker:'',logs:seenLog(),episodes:[],
     createdAt:Date.now(),updatedAt:Date.now()});
-  await saveWorks(); closeSheet(); render(); toast('「'+it.title+'」を「これから見る」に収めました');
+  await saveWorks(); closeSheet(); render(); toast('「'+it.title+'」を「'+STAT[st]+'」に収めました');
+  if(rei) openDetail(id);   // 玲から来たときは、そのまま評価や感想を書けるように開く
 }
 
 function dlsiteCovers(code){
@@ -768,18 +786,22 @@ function bindManual(){
   const picker=bindCoverPicker('m',(u,d)=>{url=u;data=d;});
   $('#mCat').onclick=e=>{const b=e.target.closest('button');if(!b)return;
     [...$('#mCat').children].forEach(x=>x.setAttribute('aria-pressed',x===b));};
+  // 玲の画面から来たときは、題名と分類を入れておく
+  if(fromRei){ $('#mTitle').value=fromRei.title; $('#mAdult').checked=false;
+    [...$('#mCat').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.c===(fromRei.cat||'movie'))); }
   // 共有されてきた画像があれば最初から入れておく
   if(pendingShared){ picker.setData(pendingShared,'共有された画像'); data=pendingShared; pendingShared=null; }
 
   $('#mSave').onclick=async()=>{
     const title=$('#mTitle').value.trim(); if(!title){toast('タイトルを入れてください');return;}
     const cat=$('#mCat').querySelector('[aria-pressed="true"]').dataset.c;
-    const id=uid(); let cover=url;
+    const id=uid(), rei=!!fromRei; let cover=url;
     if(data){ await sset('shoko:img:'+id,data); imgCache.set(id,data); cover='local:'+id; }
     works.unshift({id,cat,title,maker:$('#mMaker').value.trim(),year:$('#mYear').value.trim(),
-      cover,synopsis:'',source:'manual',status:'want',rating:0,review:'',episodes:[],
-      adult:$('#mAdult').checked,logs:[],createdAt:Date.now(),updatedAt:Date.now()});
-    await saveWorks(); closeSheet(); render(); toast('「'+title+'」を収めました');};
+      cover,synopsis:'',source:'manual',status:fromRei?.seen?'done':addStatus(),rating:0,review:'',episodes:[],
+      adult:$('#mAdult').checked,logs:seenLog(),createdAt:Date.now(),updatedAt:Date.now()});
+    await saveWorks(); closeSheet(); render(); toast('「'+title+'」を収めました');
+    if(rei) openDetail(id);};
 }
 function shrink(file){ // File でも Blob でも可
   return new Promise((res,rej)=>{const fr=new FileReader();
@@ -863,7 +885,7 @@ function openInfoEditor(id){
 }
 
 /* ---------- detail ---------- */
-async function openDetail(id){
+async function openDetail(id,opt){
   const w=works.find(x=>x.id===id); if(!w)return;
   const src=await resolveCover(w);
   openSheet(CATS[w.cat],`
@@ -875,6 +897,7 @@ async function openDetail(id){
         <h3 id="ttlEdit" class="editable">${esc(w.title)}</h3>
         <div class="meta">${esc([w.maker,w.year].filter(Boolean).join(' · ')||'—')}</div>
         <div class="meta" id="cnt" style="margin-top:6px"></div></div></div>
+    <div id="seenBox"></div>
 
     <label class="f" style="margin-top:20px">いまの状態</label>
     <div class="statpick" id="stSeg">${Object.entries(STAT).map(([k,v])=>
@@ -1087,6 +1110,19 @@ async function openDetail(id){
     $('#cnt').textContent = (w.review?'総評あり':'総評なし') + ' 　記録 '+ls.length+'件'+(tot?' / 全'+tot+'話':'');
   };
   paintFlag(); paintRate(); refresh(); paintEpisodes();
+
+  // 玲の画面から「見た」で来たとき。押すと状態と日付が一度に入る
+  if(opt?.seen && !(w.status==='done' && (w.logs||[]).some(l=>l.date===opt.seen))){
+    const b=el('button','btn'); b.style.marginTop='16px';
+    b.textContent=mdJa(opt.seen)+'に見た、と記録する';
+    b.onclick=async()=>{
+      w.status='done'; w.updatedAt=Date.now();
+      if(!(w.logs||[]).some(l=>l.date===opt.seen))
+        w.logs=[...(w.logs||[]),{id:uid(),date:opt.seen,ep:'',epKey:'',body:'見た'}];
+      [...$('#stSeg').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.s==='done'));
+      $('#seenBox').innerHTML=''; await saveWorks(); paintFlag(); refresh(); render(); toast('記録しました');};
+    $('#seenBox').appendChild(b);
+  }
 
   $('#stSeg').onclick=async e=>{const b=e.target.closest('button');if(!b)return;
     w.status=b.dataset.s; w.updatedAt=Date.now();
@@ -1740,7 +1776,7 @@ function openBulkImages(){
         const id=uid();
         await sset('shoko:img:'+id, r.data); imgCache.set(id,r.data);
         works.unshift({ id, batch, cat, title:r.title.trim(), maker:'', year:'',
-          cover:'local:'+id, synopsis:'', source:'manual', status:'want', rating:0,
+          cover:'local:'+id, synopsis:'', source:'manual', status:addStatus(), rating:0,
           review:'', episodes:[], adult, logs:[], createdAt:Date.now(), updatedAt:Date.now() });
       }else{
         const w=works.find(x=>x.id===r.target); if(!w) continue;
@@ -1907,7 +1943,7 @@ function openSettings(){
 }
 
 /* ---------- wiring ---------- */
-$('#fab').onclick=openAdd;
+$('#fab').onclick=()=>{fromRei=null;openAdd();};
 $('#setBtn').onclick=openSettings;
 $('#safeBtn').onclick=async()=>{settings.safe=!settings.safe;
   $('#safeBtn').classList.toggle('on',settings.safe); await saveSettings(); render();
@@ -1932,6 +1968,22 @@ async function handleShare(){
   const hasImg=p.get('shared')==='1';
   if(!t&&!hasImg) return;
   history.replaceState(null,'',location.pathname);
+
+  // 玲の画面から：もうある作品ならそのページ、なければその題名で足す画面を開く
+  if(t && p.get('from')==='rei'){
+    const nrm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[\s・:：!！?？~〜\-ー「」『』]/g,'');
+    const d=p.get('seen')||'', seen=/^\d{4}-\d\d-\d\d$/.test(d)?d:'', cat=CATS[p.get('cat')]?p.get('cat'):'';
+    const same=works.filter(w=>nrm(w.title)===nrm(t)), hit=same.find(w=>w.cat===cat)||same[0];
+    if(hit){ openDetail(hit.id,{seen}); return; }
+    openAdd(); fromRei={title:t.slice(0,120),seen,cat};
+    if(cat==='anime'){
+      [...$('#srcSeg').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.s==='anilist'));
+      addArea('anilist');
+    }
+    setTimeout(()=>{const i=$('#apiq'); if(i&&!i.disabled){i.value=t.slice(0,80); i.dispatchEvent(new Event('input'));}
+      else if(i){ [...$('#srcSeg').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.s==='manual')); addArea('manual'); }},60);
+    return;
+  }
 
   if(hasImg){
     let blob=null;
